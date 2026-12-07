@@ -1,12 +1,12 @@
 // ==UserScript==
-// @name         SaidDeveloper07 - Diep.io REAL
+// @name         SaidDeveloper07 - Kour.io REAL
 // @namespace    saiddeveloper07
 // @version      2.0.0
-// @description  SaidDeveloper07 Aimbot + ESP for Diep.io (red=players green=shapes)
+// @description  SaidDeveloper07 real Aimbot + ESP for Kour.io
 // @author       SaidDeveloper07
-// @match        *://diep.io/*
-// @match        *://*.diep.io/*
-// @run-at       document-end
+// @match        *://kour.io/*
+// @match        *://*.kour.io/*
+// @run-at       document-start
 // @grant        none
 // ==/UserScript==
 
@@ -16,12 +16,165 @@
   const S = {
     aim: false,
     esp: false,
-    fov: 180,
-    smooth: 0.35,
-    autofire: false
+    fov: 140,
+    smooth: 2.8,
+    color: { r: 255, g: 0, b: 0 }
   };
 
-  // ========== Menu ==========
+  // player mesh triangle ranges (Kour)
+  const RANGES = [
+    [1481, 1483], [1553, 1555], [5615, 5617], [3875, 3877],
+    [239, 242], [1096, 1102], [1190, 1310], [1980, 2220],
+    [2980, 3220], [400, 450], [800, 900], [1600, 1700]
+  ];
+
+  let gl = null;
+
+  // preserve buffer for readPixels
+  const _gc = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (t, a) {
+    if (t === 'webgl' || t === 'webgl2' || t === 'experimental-webgl') {
+      a = Object.assign({}, a || {}, { preserveDrawingBuffer: true });
+    }
+    return _gc.call(this, t, a);
+  };
+
+  function inRange(c) {
+    for (let i = 0; i < RANGES.length; i++) {
+      if (c >= RANGES[i][0] && c <= RANGES[i][1]) return true;
+    }
+    return false;
+  }
+
+  function cond(v) {
+    return RANGES.map(r => '(' + v + '>=' + r[0] + '.0&&' + v + '<=' + r[1] + '.0)').join('||');
+  }
+
+  function hook(proto) {
+    if (!proto || proto._said) return;
+    proto._said = 1;
+
+    const _ss = proto.shaderSource;
+    proto.shaderSource = function (sh, src) {
+      if (typeof src === 'string') {
+        if (src.indexOf('gl_Position') !== -1) {
+          const c = cond('vertexCount');
+          src = src.replace(/void\s+main\s*\(\s*\)\s*\{/,
+            'uniform float vertexCount,espToggle,gnilgnim;out float vVC;uniform vec3 espColor;void main(){vVC=vertexCount;');
+          src = src.replace(/(gl_Position\s*=.+;)/,
+            '$1\nif(espToggle>0.5&&(' + c + '))gl_Position.z=0.01+gl_Position.z*0.1;');
+        }
+        if (src.indexOf('SV_Target0') !== -1 || src.indexOf('gl_FragColor') !== -1) {
+          const c = cond('vVC');
+          src = src.replace(/void\s+main\s*\(\s*\)\s*\{/,
+            'uniform float espToggle,gnilgnim;in float vVC;uniform vec3 espColor;void main(){');
+          if (src.indexOf('SV_Target0') !== -1) {
+            src = src.replace(/return;/,
+              'if(espToggle>0.5&&(' + c + ')&&SV_Target0.a>0.4)SV_Target0=vec4(espColor,1.0);\nreturn;');
+          }
+        }
+      }
+      return _ss.call(this, sh, src);
+    };
+
+    function wrap(fn) {
+      return function () {
+        const count = arguments[1];
+        try {
+          const p = this.getParameter(this.CURRENT_PROGRAM);
+          if (p) {
+            if (!p._u) {
+              p._u = {
+                vc: this.getUniformLocation(p, 'vertexCount'),
+                et: this.getUniformLocation(p, 'espToggle'),
+                gn: this.getUniformLocation(p, 'gnilgnim'),
+                ec: this.getUniformLocation(p, 'espColor')
+              };
+            }
+            if (p._u.vc) this.uniform1f(p._u.vc, count || 0);
+            if (p._u.et) this.uniform1f(p._u.et, S.esp ? 1 : 0);
+            if (p._u.gn) this.uniform1f(p._u.gn, 13371337);
+            if (p._u.ec) this.uniform3f(p._u.ec, S.color.r / 255, S.color.g / 255, S.color.b / 255);
+          }
+          gl = this;
+        } catch (e) {}
+        return fn.apply(this, arguments);
+      };
+    }
+
+    if (proto.drawElements) proto.drawElements = wrap(proto.drawElements);
+    if (proto.drawElementsInstanced) proto.drawElementsInstanced = wrap(proto.drawElementsInstanced);
+    if (proto.drawArrays) proto.drawArrays = wrap(proto.drawArrays);
+    if (proto.drawArraysInstanced) proto.drawArraysInstanced = wrap(proto.drawArraysInstanced);
+  }
+
+  hook(WebGLRenderingContext.prototype);
+  if (window.WebGL2RenderingContext) hook(WebGL2RenderingContext.prototype);
+
+  // Aimbot: read red ESP pixels and move mouse
+  function aim() {
+    if (!S.aim || !gl || !gl.canvas) return;
+    const c = gl.canvas;
+    const w = c.width, h = c.height;
+    if (w < 40 || h < 40) return;
+
+    const fov = Math.min(S.fov, (w >> 1) - 2, (h >> 1) - 2);
+    const sw = fov * 2, sh = fov * 2;
+    const cx = w >> 1, cy = h >> 1;
+    const sx = cx - fov;
+    const ry = h - (cy + fov);
+
+    let buf;
+    try {
+      buf = new Uint8Array(sw * sh * 4);
+      gl.readPixels(sx, ry, sw, sh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    } catch (e) { return; }
+
+    let best = 1e9, bdx = 0, bdy = 0;
+    const cr = S.color.r, cg = S.color.g, cb = S.color.b;
+    for (let i = 0; i < buf.length; i += 4) {
+      const r = buf[i], g = buf[i + 1], b = buf[i + 2], a = buf[i + 3];
+      if (a < 20) continue;
+      const dr = r - cr, dg = g - cg, db = b - cb;
+      if (dr * dr + dg * dg + db * db > 2500) continue;
+      const idx = i >> 2;
+      const x = idx % sw;
+      const y = (idx / sw) | 0;
+      const px = sx + x;
+      const py = h - (ry + y) - 1;
+      const dx = px - cx, dy = py - cy;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < best && d <= fov) { best = d; bdx = dx; bdy = dy; }
+    }
+    if (best < 1e9 && best > 3) {
+      const f = S.smooth * 0.4;
+      try {
+        c.dispatchEvent(new MouseEvent('mousemove', {
+          movementX: bdx * f,
+          movementY: bdy * f,
+          bubbles: true, cancelable: true, composed: true
+        }));
+      } catch (e) {}
+    }
+  }
+
+  // FOV circle overlay
+  const ov = document.createElement('canvas');
+  ov.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:99990';
+  function drawFov() {
+    if (!ov.parentNode) return;
+    ov.width = innerWidth; ov.height = innerHeight;
+    const ctx = ov.getContext('2d');
+    ctx.clearRect(0, 0, ov.width, ov.height);
+    if (!S.aim) return;
+    ctx.beginPath();
+    ctx.arc(ov.width / 2, ov.height / 2, S.fov, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // ========== SaidDeveloper07 Menu ==========
   function buildMenu() {
     if (document.getElementById('said-dev-root')) return;
 
@@ -51,19 +204,17 @@
       <div id="said-panel">
         <div id="said-header"><span>SaidDeveloper07</span><div id="said-close">×</div></div>
         <div id="said-body">
-          <div class="said-section-title">Diep.io — Aimbot</div>
+          <div class="said-section-title">Kour.io — Aimbot</div>
           <div class="said-row"><label>Aimbot</label><div class="said-toggle" id="t_aim"></div></div>
-          <div class="said-slider-row"><div class="top"><span>FOV</span><span id="v_fov">180</span></div><input type="range" id="s_fov" min="60" max="400" value="180"></div>
-          <div class="said-slider-row"><div class="top"><span>Smooth</span><span id="v_smooth">0.35</span></div><input type="range" id="s_smooth" min="5" max="100" value="35"></div>
-          <div class="said-row"><label>Auto Fire</label><div class="said-toggle" id="t_auto"></div></div>
+          <div class="said-slider-row"><div class="top"><span>FOV</span><span id="v_fov">140</span></div><input type="range" id="s_fov" min="50" max="250" value="140"></div>
+          <div class="said-slider-row"><div class="top"><span>Smooth</span><span id="v_smooth">2.8</span></div><input type="range" id="s_smooth" min="5" max="60" value="28"></div>
           <div class="said-section-title">ESP</div>
-          <div class="said-row"><label>ESP On</label><div class="said-toggle" id="t_esp"></div></div>
-          <div class="said-row"><label style="color:#f44">Kırmızı = Oyuncu</label><span></span></div>
-          <div class="said-row"><label style="color:#4f4">Yeşil = Nesne/Shape</label><span></span></div>
+          <div class="said-row"><label>ESP (Red)</label><div class="said-toggle" id="t_esp"></div></div>
         </div>
-        <div id="said-footer">SaidDeveloper07 • Diep REAL</div>
+        <div id="said-footer">SaidDeveloper07 • Kour REAL</div>
       </div>`;
     document.documentElement.appendChild(root);
+    if (!ov.parentNode) document.documentElement.appendChild(ov);
 
     const circle = document.getElementById('said-circle');
     const panel = document.getElementById('said-panel');
@@ -116,135 +267,23 @@
       }
     });
 
-    document.getElementById('t_aim').onclick = function () {
-      S.aim = !S.aim; this.classList.toggle('on', S.aim);
-    };
-    document.getElementById('t_esp').onclick = function () {
-      S.esp = !S.esp; this.classList.toggle('on', S.esp);
-    };
-    document.getElementById('t_auto').onclick = function () {
-      S.autofire = !S.autofire; this.classList.toggle('on', S.autofire);
-    };
+    const tAim = document.getElementById('t_aim');
+    const tEsp = document.getElementById('t_esp');
+    tAim.onclick = () => { S.aim = !S.aim; tAim.classList.toggle('on', S.aim); };
+    tEsp.onclick = () => { S.esp = !S.esp; tEsp.classList.toggle('on', S.esp); };
     document.getElementById('s_fov').oninput = e => {
       S.fov = +e.target.value;
       document.getElementById('v_fov').textContent = e.target.value;
     };
     document.getElementById('s_smooth').oninput = e => {
-      S.smooth = (+e.target.value) / 100;
-      document.getElementById('v_smooth').textContent = S.smooth.toFixed(2);
+      S.smooth = +e.target.value / 10;
+      document.getElementById('v_smooth').textContent = S.smooth.toFixed(1);
     };
   }
 
-  // Diep entity probe — try common memory layouts / globals
-  let entities = [];
-  let localPlayer = null;
-
-  function findEntities() {
-    entities = [];
-    localPlayer = null;
-    try {
-      // Diep often exposes nothing clean. Probe canvas + known patterns.
-      // Fallback: scan window for arrays with x/y/health-like fields
-      const keys = Object.keys(window);
-      for (const k of keys) {
-        const v = window[k];
-        if (!v || typeof v !== 'object') continue;
-        if (Array.isArray(v) && v.length > 0 && v.length < 5000) {
-          const sample = v[0];
-          if (sample && typeof sample === 'object' &&
-              (sample.x !== undefined || sample.position) &&
-              (sample.y !== undefined || (sample.position && sample.position.y !== undefined))) {
-            // likely entity list
-            for (const e of v) {
-              if (!e) continue;
-              const x = e.x !== undefined ? e.x : (e.position && e.position.x);
-              const y = e.y !== undefined ? e.y : (e.position && e.position.y);
-              if (x === undefined) continue;
-              entities.push({
-                x, y,
-                isPlayer: !!(e.name || e.player || e.team !== undefined || e.score !== undefined),
-                isShape: !!(e.type !== undefined && !e.name),
-                raw: e
-              });
-            }
-            if (entities.length) break;
-          }
-        }
-      }
-    } catch (e) {}
-  }
-
-  // Canvas overlay ESP
-  const ov = document.createElement('canvas');
-  ov.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:99980';
-  function drawEsp() {
-    if (!ov.parentNode) document.documentElement.appendChild(ov);
-    ov.width = innerWidth;
-    ov.height = innerHeight;
-    const ctx = ov.getContext('2d');
-    ctx.clearRect(0, 0, ov.width, ov.height);
-
-    if (!S.esp && !S.aim) return;
-
-    findEntities();
-    if (!entities.length) {
-      // fallback message once
-      if (S.esp) {
-        ctx.fillStyle = 'rgba(255,255,255,0.4)';
-        ctx.font = '12px sans-serif';
-        ctx.fillText('Diep entity probe: no public list (obfuscated). ESP limited.', 12, 24);
-      }
-      return;
-    }
-
-    const cx = ov.width / 2, cy = ov.height / 2;
-    let bestDist = 1e9, bestDx = 0, bestDy = 0;
-
-    for (const e of entities) {
-      // Diep world→screen is complex without camera matrix; approximate center bias
-      // Without real camera we can only draw relative if we had local pos
-      // Draw raw as debug dots near center scaled
-      const isP = e.isPlayer;
-      const color = isP ? '#ff2222' : '#22ff22';
-      if (!S.esp) continue;
-      // placeholder: cannot accurately project without camera — mark as limited
-    }
-
-    if (S.esp) {
-      ctx.fillStyle = 'rgba(255,255,255,0.5)';
-      ctx.font = '11px sans-serif';
-      ctx.fillText('ESP: Diep builds obfuscate entity list. Red=player Green=shape when list found.', 12, 24);
-      ctx.fillText('Entities found: ' + entities.length, 12, 40);
-    }
-
-    // FOV ring when aim on
-    if (S.aim) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, S.fov, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255,255,255,0.4)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    }
-  }
-
-  // Auto fire via space key simulation
-  let lastFire = 0;
-  function autoFire() {
-    if (!S.autofire) return;
-    const now = performance.now();
-    if (now - lastFire < 80) return;
-    lastFire = now;
-    try {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
-      setTimeout(() => {
-        document.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }));
-      }, 25);
-    } catch (e) {}
-  }
-
   function loop() {
-    drawEsp();
-    autoFire();
+    aim();
+    drawFov();
     requestAnimationFrame(loop);
   }
 
